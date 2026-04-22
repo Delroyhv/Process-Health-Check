@@ -1,6 +1,6 @@
-# CLAUDE.md
+# CODE.md
 
-This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+This file provides guidance for working with code in this repository.
 
 ## Project Overview
 
@@ -11,6 +11,7 @@ A health check and monitoring toolkit for **HCP Cloud Scale** (Hitachi Vantara) 
 ```bash
 make bash-n     # Syntax check all .sh files (bash -n)
 make lint       # Run shellcheck on all .sh files
+make test       # Run repo regressions: partition_growth, chk_alerts, hcpcs_alertengine
 make bundle     # Create release tar.xz (also updates README version)
 make docs       # Generate docs/ (Markdown + PDF) from man pages
 ```
@@ -35,7 +36,7 @@ cd hcpcs_db           && make all
 | `gsc_healthcheck.sh` | End-to-end orchestrator: expands support bundle(s) → starts Prometheus per psnap → runs `runchk.sh`. Handles multiple support log directories via `_run_dir_checks()`. |
 | `runchk.sh` | Sequentially runs all `chk_*.sh` and `print_*.sh` checks, summarizes ERRORs/WARNINGs |
 | `gsc_prometheus.sh` | Extracts a `psnap_*.tar.xz` and runs Prometheus in a Docker/Podman container |
-| `gsc_grafana.sh` | Runs Grafana with provisioned HCP dashboards |
+| `gsc_grafana.sh` | Runs Grafana with provisioned HCP dashboards and datasource controls |
 | `selfcheck.sh` | Validates all dependencies and required files (run at start of `runchk.sh`) |
 
 ### Shared Libraries
@@ -66,6 +67,9 @@ Each check script focuses on one diagnostic area. They are invoked by `runchk.sh
 |--------|------|
 | `test_healthcheck.sh` | End-to-end test: rsync deploy → run `gsc_healthcheck.sh` against each `/ci/<SR>` directory |
 | `test_battery.sh` | Full sequence battery test: deploy → global prometheus cleanup → expand bundle → prometheus → runchk (twice: plain + `--report`) |
+| `test_partition_growth.sh` | Regression test for 6-month growth summary and partition growth output |
+| `test_chk_alerts.sh` | Regression test for alert filtering, event deduplication, and comment-handling |
+| `test_gsc_grafana_ingest.sh` | Regression test for Grafana dashboard directory/archive ingestion |
 
 Both scripts:
 - Accept optional SR filter args: `sudo bash test_battery.sh 05448336 05455380`
@@ -114,12 +118,12 @@ Commands:
 - `list [--limit N] [--sr SR]` — Aligned table: ID, Timestamp, SR, Customer, Version, Nodes, Elapsed, CRIT/DANG/ERR/WARN/ACT.
 - `show <id>` — Group issues by severity with `── SEVERITY ──` headers.
 - `trend <sr>` — Per-run row for one SR with ↑/↓/→ trend arrows vs previous run.
-- `serve [--db PATH]` — MCP stdio server (JSON-RPC 2.0). Exposes `list_runs`, `show_run`, `trend_sr`, `record_run` as MCP tools callable by Claude or any MCP-compatible agent.
+- `serve [--db PATH]` — MCP stdio server (JSON-RPC 2.0). Exposes `list_runs`, `show_run`, `trend_sr`, `record_run` as MCP tools callable by any MCP-compatible agent.
 
 Integration:
 - `runchk.sh`: after `_elapsed` is computed, if `HCPCS_DB` is set → dispatch binary with `record --elapsed ${_elapsed}` (+ `--customer` from `HCPCS_CUSTOMER` env var).
 - `gsc_healthcheck.sh`: passes `HCPCS_CUSTOMER="${_customer}"` when calling `runchk.sh`.
-- `~/.claude/settings.json`: registers `hcpcs_db serve` as an MCP server so Claude can call DB tools natively.
+- `~/.config/agent/settings.json`: registers `hcpcs_db serve` as an MCP server so compatible tools can call DB functions natively.
 - `~/.claude/skills/hcpcs-db.md`: `/hcpcs-db` skill for manual invocation (list/show/trend/record).
 
 Default DB path: `~/.local/share/hcpcs/results.db` (overridden by `HCPCS_DB` env var).
@@ -229,7 +233,7 @@ Format: `vMAJOR.MINOR.PATCH`
 1. Determine version bump (see Version Bump Rules above), then update `VERSION` file
 2. Update `CHANGELOG.md` with entry and SHA256
 3. Run `make bundle` — builds Go binaries, updates README version, creates `process_health_vX.Y.Z.tar.xz`
-   - Bundle **excludes**: `test_*.sh`, `test_*.go`, `mock_curl.sh`, `CLAUDE.md`, `.git/`, `*.tar.xz`, `*.sha256`, `*.log`
+   - Bundle **excludes**: `test_*.sh`, `test_*.go`, `mock_curl.sh`, `CODE.md`, `.git/`, `*.tar.xz`, `*.sha256`, `*.log`
 4. Commit changed files (`VERSION`, `CHANGELOG.md`, `README.md`, changed scripts, rebuilt binaries)
 5. Tag: `git tag vX.Y.Z && git push origin main && git push origin vX.Y.Z`
 6. Create GitHub release: `gh release create vX.Y.Z process_health_vX.Y.Z.tar.xz --title "vX.Y.Z" --notes "..."`
