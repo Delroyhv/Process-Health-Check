@@ -6,13 +6,13 @@
 #   - gsc_container_prometheus.sh
 #   - gsc_docker_prometheus.sh
 #
-# Version: 1.4.2
+# Version: 1.6.0
 #
 
 set -euo pipefail
 IFS=$'\n\t'
 
-_script_version="1.4.2"
+_script_version="1.6.0"
 
 # ---------------------------------------------------------------------------
 # Source common library (and core if present)
@@ -33,15 +33,23 @@ _base_directory=""
 _customer=""
 _service_request=""
 _snapshot_file=""
+_snapshot_kind="snapshot"  # snapshot|pslice
+_promtool_path="${GSC_PROMTOOL:-promtool}"
+_pslice_push_path="${GSC_PSLICE_PUSH:-}"
+_pslice_tsdb_path="${GSC_PSLICE_TSDB:-}"
+_pslice_mode="${GSC_PSLICE_MODE:-shell}"
+_pslice_workers="${GSC_PSLICE_WORKERS:-}"
 
 _min_port=9090
 _max_port=9999
 
 _debug_flag=0
 _gsc_debug=0
+_timing_enabled="${GSC_PROM_TIMINGS:-1}"
 
 _space_check_enabled=0
 _estimate_only=0
+_prepare_only=0
 
 _engine=""           # docker|podman|auto
 _replace=0
@@ -73,7 +81,7 @@ Usage:
 Required (via CLI or config file):
   -c, --customer NAME              Customer name
   -s, --service-request SR         Service request / case number
-  -f, --snapshot-file PATH         Path to Prometheus snapshot .tar.xz
+  -f, --snapshot-file PATH         Path to Prometheus snapshot .tar.xz or pslice .pmc.tar.gz
   -b, --base-directory PATH        Base directory for instances
 
 Optional:
@@ -82,6 +90,13 @@ Optional:
       --engine auto|docker|podman|query
                                    Container engine (default: auto); query detects installed engines
       --image IMAGE                Prometheus image (default: ${_image})
+      --promtool PATH              promtool path for pslice shell assembly / validation
+      --pslice-push PATH           pslice_push.sh path (default: beside script)
+      --pslice-mode shell|direct   pslice assembly mode (default: shell)
+      --pslice-tsdb PATH           pslice_tsdb helper for --pslice-mode direct
+      --pslice-workers N           Parallel pslice workers; direct mode defaults to 16
+      --timings                    Emit timing lines for major stages (default)
+      --no-timings                 Disable timing lines
       --replace                    Replace existing container with same name
       --keep-container             Do not run container with --rm
       --min-port N                 Minimum port (default: ${_min_port})
@@ -90,6 +105,7 @@ Optional:
       --debug                      Enable verbose logging
       -e, --estimate               Enable pre-extract space check
       --estimate-only              Only run estimate (no extract / container)
+      --prepare-only               Prepare data and config, then skip container start
       --cleanup                    Stop and remove all managed Prometheus containers
       --volume                     Delete data directories during cleanup (requires --cleanup)
       --override=y                 Skip confirmation prompts for cleanup
@@ -116,6 +132,12 @@ _read_config() {
       service_request=*) _service_request="${_line#*=}" ;;
       service-request=*) _service_request="${_line#*=}" ;;
       snapshot_file=*)   _snapshot_file="${_line#*=}" ;;
+      promtool=*)        _promtool_path="${_line#*=}" ;;
+      pslice_push=*)     _pslice_push_path="${_line#*=}" ;;
+      pslice_tsdb=*)     _pslice_tsdb_path="${_line#*=}" ;;
+      pslice_mode=*)     _pslice_mode="${_line#*=}" ;;
+      pslice_workers=*)  _pslice_workers="${_line#*=}" ;;
+      timings=*)         _timing_enabled="${_line#*=}" ;;
       base_directory=*)  _base_directory="${_line#*=}" ;;
       min_port=*)        _min_port="${_line#*=}" ;;
       max_port=*)        _max_port="${_line#*=}" ;;
@@ -125,6 +147,28 @@ _read_config() {
       image=*)           _image="${_line#*=}" ;;
     esac
   done <"${_config_file}"
+}
+
+_preparse_config_file() {
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      -C|--config-file|--config_file)
+        [[ $# -ge 2 ]] || gsc_die "$1 requires a config file path"
+        _config_file="$2"
+        return 0
+        ;;
+      --)
+        return 0
+        ;;
+      *)
+        shift
+        ;;
+    esac
+  done
+}
+
+_validate_pslice_workers() {
+  [[ -z "${_pslice_workers}" || ("${_pslice_workers}" =~ ^[0-9]+$ && "${_pslice_workers}" -gt 0) ]] || gsc_die "--pslice-workers must be a positive integer"
 }
 
 _build_extra_excluded_ports() {
@@ -213,6 +257,111 @@ _detect_engine() {
   gsc_detect_container_runtime
 }
 
+
+_is_pslice_snapshot() {
+  case "$1" in
+    *.pmc.tar.gz|*.pmc.tar) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+_resolve_pslice_push() {
+  if [[ -n "${_pslice_push_path}" ]]; then
+    [[ -x "${_pslice_push_path}" ]] || gsc_die "pslice_push.sh is not executable: ${_pslice_push_path}"
+    printf '%s\n' "${_pslice_push_path}"
+    return 0
+  fi
+
+  local _script_dir
+  _script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+  if [[ -x "${_script_dir}/pslice_push.sh" ]]; then
+    printf '%s\n' "${_script_dir}/pslice_push.sh"
+    return 0
+  fi
+
+  if command -v pslice_push.sh >/dev/null 2>&1; then
+    command -v pslice_push.sh
+    return 0
+  fi
+
+  gsc_die "pslice input requires pslice_push.sh beside gsc_prometheus.sh, in PATH, or via --pslice-push."
+}
+
+_resolve_pslice_tsdb() {
+  if [[ -n "${_pslice_tsdb_path}" ]]; then
+    [[ -x "${_pslice_tsdb_path}" ]] || gsc_die "pslice_tsdb is not executable: ${_pslice_tsdb_path}"
+    printf '%s\n' "${_pslice_tsdb_path}"
+    return 0
+  fi
+
+  local _script_dir
+  _script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+  if [[ -x "${_script_dir}/pslice_tsdb" ]]; then
+    printf '%s\n' "${_script_dir}/pslice_tsdb"
+    return 0
+  fi
+
+  if command -v pslice_tsdb >/dev/null 2>&1; then
+    command -v pslice_tsdb
+    return 0
+  fi
+
+  gsc_die "--pslice-mode direct requires pslice_tsdb beside gsc_prometheus.sh, in PATH, via GSC_PSLICE_TSDB, config pslice_tsdb=, or --pslice-tsdb."
+}
+
+_resolve_promtool() {
+  if [[ -x "${_promtool_path}" || -f "${_promtool_path}" ]]; then
+    printf '%s\n' "${_promtool_path}"
+    return 0
+  fi
+  if command -v "${_promtool_path}" >/dev/null 2>&1; then
+    command -v "${_promtool_path}"
+    return 0
+  fi
+  gsc_die "pslice input requires promtool via PATH, GSC_PROMTOOL, config promtool=, or --promtool."
+}
+
+_assemble_pslice_tsdb() {
+  local _pslice_file="$1"
+  local _data_dir="$2"
+
+  _validate_pslice_workers
+  gsc_validate_tar_members "${_pslice_file}" || exit 1
+
+  case "${_pslice_mode}" in
+    shell)
+      local _push_script _promtool
+      _push_script="$(_resolve_pslice_push)"
+      _promtool="$(_resolve_promtool)"
+
+      gsc_require python3
+      gsc_log_info "Assembling pslice '${_pslice_file}' with pslice_push.sh into ${_data_dir}"
+      local _args=(
+        --in "${_pslice_file}"
+        --mode prometheus
+        --promtool "${_promtool}"
+        --blocks "${_data_dir}"
+        --datadir "${_data_dir}"
+        --no-restart
+      )
+      if [[ -n "${_pslice_workers}" ]]; then
+        _args+=(--parallel "${_pslice_workers}")
+      fi
+      "${_push_script}" "${_args[@]}"
+      ;;
+    direct)
+      local _tsdb_helper _workers
+      _tsdb_helper="$(_resolve_pslice_tsdb)"
+      _workers="${_pslice_workers:-16}"
+      gsc_log_info "Assembling pslice '${_pslice_file}' with pslice_tsdb workers=${_workers} into ${_data_dir}"
+      "${_tsdb_helper}" -in "${_pslice_file}" -blocks "${_data_dir}" -workers "${_workers}"
+      ;;
+    *)
+      gsc_die "--pslice-mode must be shell or direct"
+      ;;
+  esac
+}
+
 _query_engine() {
   local _found=0
   for _runtime in podman docker; do
@@ -227,6 +376,7 @@ _query_engine() {
     fi
   done
   [[ "${_found}" -eq 0 ]] && gsc_die "No container engine found. Install docker or podman."
+  return 0
 }
 
 _cleanup() {
@@ -294,6 +444,11 @@ _main() {
   done
 
   gsc_require_root
+  local _total_start
+  _total_start="$(gsc_now_s)"
+
+  _preparse_config_file "$@"
+  _read_config
 
   local _arg
   while [[ $# -gt 0 ]]; do
@@ -306,6 +461,13 @@ _main() {
       -C|--config-file|--config_file) _config_file="$2"; shift 2 ;;
       --engine) _engine="$2"; shift 2 ;;
       --image) _image="$2"; shift 2 ;;
+      --promtool) _promtool_path="$2"; shift 2 ;;
+      --pslice-push|--pslice_push) _pslice_push_path="$2"; shift 2 ;;
+      --pslice-tsdb|--pslice_tsdb) _pslice_tsdb_path="$2"; shift 2 ;;
+      --pslice-mode|--pslice_mode) _pslice_mode="$2"; shift 2 ;;
+      --pslice-workers|--pslice_workers) _pslice_workers="$2"; shift 2 ;;
+      --timings) _timing_enabled=1; shift 1 ;;
+      --no-timings|--no_timings) _timing_enabled=0; shift 1 ;;
       --replace) _replace=1; shift 1 ;;
       --keep-container) _keep_container=1; shift 1 ;;
       --min-port|--min_port) _min_port="$2"; shift 2 ;;
@@ -317,6 +479,7 @@ _main() {
       --concurrent) _use_flock=1; shift 1 ;;
       -e|--estimate) _space_check_enabled=1; shift 1 ;;
       --estimate-only|--estimate_only) _space_check_enabled=1; _estimate_only=1; shift 1 ;;
+      --prepare-only|--prepare_only) _prepare_only=1; shift 1 ;;
       --no-space-check|--no_space_check) _space_check_enabled=0; _estimate_only=0; shift 1 ;;
       --debug) _debug_flag=1; _gsc_debug=1; shift 1 ;;
       --no-color) _gsc_enable_color=0; shift 1 ;;
@@ -327,7 +490,6 @@ _main() {
     esac
   done
 
-  _read_config
   _build_extra_excluded_ports
 
   if [[ "${_cleanup_volumes}" -eq 1 && "${_cleanup_mode}" -eq 0 ]]; then
@@ -342,9 +504,17 @@ _main() {
 
   _customer=$(gsc_require_arg "-c/--customer" "customer name" "${_customer}")
   _service_request=$(gsc_require_arg "-s/--service-request" "service request number" "${_service_request}")
-  _snapshot_file=$(gsc_require_arg "-f/--snapshot-file" "snapshot file path (.tar.xz)" "${_snapshot_file}")
+  _snapshot_file=$(gsc_require_arg "-f/--snapshot-file" "snapshot file path (.tar.xz or .pmc.tar.gz)" "${_snapshot_file}")
   _base_directory=$(gsc_require_arg "-b/--base-directory" "base directory path" "${_base_directory}")
   [[ -f "${_snapshot_file}" ]] || gsc_die "Snapshot file '${_snapshot_file}' does not exist."
+
+  if _is_pslice_snapshot "${_snapshot_file}"; then
+    _snapshot_kind="pslice"
+  fi
+  case "${_pslice_mode}" in
+    shell|direct) ;;
+    *) gsc_die "--pslice-mode must be shell or direct" ;;
+  esac
 
   if [[ ! -d "${_base_directory}" ]]; then
     gsc_log_warn "Base directory '${_base_directory}' does not exist. Creating it..."
@@ -368,26 +538,44 @@ _main() {
   local _prom_dir="${_customer_dir}/prom"
   mkdir -p "${_data_dir}" "${_prom_dir}"
 
+  local _stage_start
+  _stage_start="$(gsc_now_s)"
   _init_excluded_ports
+  gsc_log_timing "port exclusion scan" "${_stage_start}"
 
-  gsc_log_info "Extracting snapshot '${_snapshot_file}' into ${_data_dir}"
+  if [[ "${_snapshot_kind}" == "pslice" ]]; then
+    gsc_log_info "Preparing pslice '${_snapshot_file}' into ${_data_dir}"
+  else
+    gsc_log_info "Extracting snapshot '${_snapshot_file}' into ${_data_dir}"
+  fi
 
   if [[ "${_space_check_enabled}" -eq 1 ]]; then
+    _stage_start="$(gsc_now_s)"
     gsc_print_space_estimate "${_snapshot_file}" "${_data_dir}" || true
-    gsc_check_extract_space "${_snapshot_file}" "${_data_dir}" || gsc_die "Insufficient space to extract snapshot into ${_data_dir}"
+    gsc_check_extract_space "${_snapshot_file}" "${_data_dir}" || gsc_die "Insufficient space to prepare data in ${_data_dir}"
+    gsc_log_timing "space check" "${_stage_start}"
   fi
 
   if [[ "${_estimate_only}" -eq 1 ]]; then
-    gsc_log_info "Estimate-only mode: not extracting snapshot and not starting container."
+    gsc_log_info "Estimate-only mode: not preparing data and not starting container."
     return 0
   fi
 
-  if command -v pv >/dev/null 2>&1; then
+  _stage_start="$(gsc_now_s)"
+  if [[ "${_snapshot_kind}" == "pslice" ]]; then
+    _assemble_pslice_tsdb "${_snapshot_file}" "${_data_dir}"
+    gsc_log_timing "pslice assembly (${_pslice_mode})" "${_stage_start}"
+  elif command -v pv >/dev/null 2>&1; then
+    gsc_validate_tar_members "${_snapshot_file}" || exit 1
     pv "${_snapshot_file}" | xz -d -T0 | tar --no-same-owner --no-same-permissions -C "${_data_dir}" --strip-components=1 -xf -
+    gsc_log_timing "psnap extraction" "${_stage_start}"
   else
+    gsc_validate_tar_members "${_snapshot_file}" || exit 1
     xz -d -T0 <"${_snapshot_file}" | tar --no-same-owner --no-same-permissions -C "${_data_dir}" --strip-components=1 -xf -
+    gsc_log_timing "psnap extraction" "${_stage_start}"
   fi
 
+  _stage_start="$(gsc_now_s)"
   cat >"${_prom_dir}/prometheus.yml" <<'EOPROM'
 global:
   scrape_interval: 15s
@@ -396,10 +584,21 @@ scrape_configs:
     static_configs:
       - targets: ['localhost:9090']
 EOPROM
+  gsc_log_timing "prometheus config write" "${_stage_start}"
 
   gsc_log_info "Setting data directory permissions (may take a moment)..."
+  _stage_start="$(gsc_now_s)"
   chown -R 65534:65534 "${_data_dir}" 2>/dev/null || true
+  gsc_log_timing "data chown" "${_stage_start}"
+  _stage_start="$(gsc_now_s)"
   chmod -R 0755 "${_data_dir}" || true
+  gsc_log_timing "data chmod" "${_stage_start}"
+
+  if [[ "${_prepare_only}" -eq 1 ]]; then
+    gsc_log_timing "total" "${_total_start}"
+    gsc_log_ok "Prepared Prometheus data for ${_customer}/${_service_request} at ${_data_dir}; container start skipped by --prepare-only."
+    return 0
+  fi
 
   local _lock_file="${TMPDIR:-/tmp}/gsc_prometheus_port.lock"
   local _selected_port=""
@@ -411,10 +610,14 @@ EOPROM
       flock -w 120 -x 200 || gsc_die "Timeout waiting for port selection lock"
 
       local _port
+      _stage_start="$(gsc_now_s)"
       _port="$(_choose_free_port)"
+      gsc_log_timing "port selection" "${_stage_start}"
       _last_used_port="${_port}"
 
+      _stage_start="$(gsc_now_s)"
       _start_prometheus_container "${_port}" "${_data_dir}" "${_prom_dir}"
+      gsc_log_timing "container start" "${_stage_start}"
       _save_last_used_port
 
       # Export port for the outer scope
@@ -424,9 +627,13 @@ EOPROM
   else
     # NO FLOCK: High risk of collision in simultaneous runs
     local _port
+    _stage_start="$(gsc_now_s)"
     _port="$(_choose_free_port)"
+    gsc_log_timing "port selection" "${_stage_start}"
     _last_used_port="${_port}"
+    _stage_start="$(gsc_now_s)"
     _start_prometheus_container "${_port}" "${_data_dir}" "${_prom_dir}"
+    gsc_log_timing "container start" "${_stage_start}"
     _save_last_used_port
     _selected_port="${_port}"
   fi
@@ -441,6 +648,7 @@ EOPROM
     gsc_log_info "Updated ${_hc_conf}: _prom_port=${_port}"
   fi
 
+  gsc_log_timing "total" "${_total_start}"
   gsc_log_ok "Prometheus for ${_customer}/${_service_request} started on port ${_port}."
 }
 

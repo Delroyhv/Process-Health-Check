@@ -437,6 +437,28 @@ EOPROM
 # Start: Grafana container
 # Provisions dashboards and datasource YAML then starts the container.
 # ---------------------------------------------------------------------------
+_validate_dashboard_archive() {
+  local _archive="$1"
+  local _member
+
+  case "${_archive}" in
+    *.zip)
+      gsc_require unzip
+      while IFS= read -r _member; do
+        gsc_archive_member_is_safe "${_member}" || gsc_die "Unsafe path in dashboard archive ${_archive}: ${_member}"
+      done < <(unzip -Z -1 "${_archive}")
+      ;;
+    *.tar.gz|*.tar.xz)
+      while IFS= read -r _member; do
+        gsc_archive_member_is_safe "${_member}" || gsc_die "Unsafe path in dashboard archive ${_archive}: ${_member}"
+      done < <(tar -tf "${_archive}")
+      ;;
+    *)
+      gsc_die "Unsupported dashboard format: ${_archive}"
+      ;;
+  esac
+}
+
 _start_grafana() {
   local _runtime="$1"
   local _prom_port="$2"
@@ -459,9 +481,9 @@ _start_grafana() {
     for _file in "${_dashboards[@]}"; do
       case "${_file}" in
         *.json)   cp "${_file}" "${_dash_dir}/" ;;
-        *.zip)    unzip -o "${_file}" -d "${_dash_dir}" >/dev/null ;;
-        *.tar.gz) tar -xzf "${_file}" -C "${_dash_dir}" ;;
-        *.tar.xz) tar -xJf "${_file}" -C "${_dash_dir}" ;;
+        *.zip)    _validate_dashboard_archive "${_file}"; unzip -o "${_file}" -d "${_dash_dir}" >/dev/null ;;
+        *.tar.gz) _validate_dashboard_archive "${_file}"; tar -xzf "${_file}" -C "${_dash_dir}" ;;
+        *.tar.xz) _validate_dashboard_archive "${_file}"; tar -xJf "${_file}" -C "${_dash_dir}" ;;
         *)        gsc_die "Unsupported dashboard format: ${_file}" ;;
       esac
     done

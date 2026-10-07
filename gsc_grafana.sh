@@ -311,11 +311,41 @@ validate_dashboards() {
 # -------------------------------
 # Extract supported archives
 # -------------------------------
+validate_archive_members() {
+    local _archive="$1"
+    local _member
+
+    case "$_archive" in
+        *.zip)
+            gsc_require unzip
+            while IFS= read -r _member; do
+                gsc_archive_member_is_safe "${_member}" || {
+                    gsc_log_error "Unsafe path in dashboard archive ${_archive}: ${_member}"
+                    exit 1
+                }
+            done < <(unzip -Z -1 "$_archive")
+            ;;
+        *.tar.gz|*.tar.xz)
+            while IFS= read -r _member; do
+                gsc_archive_member_is_safe "${_member}" || {
+                    gsc_log_error "Unsafe path in dashboard archive ${_archive}: ${_member}"
+                    exit 1
+                }
+            done < <(tar -tf "$_archive")
+            ;;
+        *)
+            gsc_log_error "Unsupported archive format: $_archive"
+            exit 1
+            ;;
+    esac
+}
+
 extract_archive() {
     local _archive="$1"
     mkdir -p "$_dashboard_dir"
+    validate_archive_members "$_archive"
     case "$_archive" in
-        *.zip)    gsc_require unzip; unzip -o "$_archive" -d "$_dashboard_dir" ;;
+        *.zip)    unzip -o "$_archive" -d "$_dashboard_dir" ;;
         *.tar.gz) tar -xzf "$_archive" -C "$_dashboard_dir" ;;
         *.tar.xz) tar -xJf "$_archive" -C "$_dashboard_dir" ;;
         *) gsc_log_error "Unsupported archive format: $_archive"; exit 1 ;;
@@ -349,7 +379,8 @@ ingest_dashboard_dir() {
 
     if [[ ${#_jsons[@]} -gt 0 ]]; then
         for _jf in "${_jsons[@]}"; do
-            local _dest="${_dashboard_dir}/$(basename "$_jf")"
+            local _dest
+            _dest="${_dashboard_dir}/$(basename "$_jf")"
             [[ "$_jf" == "$_dest" ]] && continue
             cp "$_jf" "$_dashboard_dir/"
         done

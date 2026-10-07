@@ -28,6 +28,72 @@ usage() {
     echo "Usage: runchk.sh [-f healthcheck.conf] [--full-detail] [--no-metrics] [--report report.md] [--chart yearly,quarterly,monthly] [--forecast N] [-h]"
 }
 
+_gsc_config_unquote() {
+    local _v="$1"
+    _v="${_v#"${_v%%[![:space:]]*}"}"
+    _v="${_v%"${_v##*[![:space:]]}"}"
+    if [[ "${_v}" == \"*\" && "${_v}" == *\" ]]; then
+        _v="${_v:1:${#_v}-2}"
+    elif [[ "${_v}" == \'*\' && "${_v}" == *\' ]]; then
+        _v="${_v:1:${#_v}-2}"
+    fi
+    printf '%s\n' "${_v}"
+}
+
+_gsc_expand_healthcheck_value() {
+    local _v="$1"
+    _v="${_v//\$\{_prom_server\}/${_prom_server:-}}"
+    _v="${_v//\$\{_prom_port\}/${_prom_port:-}}"
+    _v="${_v//\$\{_prom_time_stamp\}/${_prom_time_stamp:-}}"
+    _v="${_v//\$\{_install_dir\}/${_install_dir:-}}"
+    _v="${_v//\$\{_cs_version\}/${_cs_version:-}}"
+    printf '%s\n' "${_v}"
+}
+
+_load_healthcheck_config() {
+    local _file="$1"
+    local _line _key _value
+
+    while IFS= read -r _line || [[ -n "${_line}" ]]; do
+        _line="${_line#"${_line%%[![:space:]]*}"}"
+        [[ -z "${_line}" || "${_line}" == \#* || "${_line}" != *=* ]] && continue
+
+        _key="${_line%%=*}"
+        _value="${_line#*=}"
+        _key="${_key%"${_key##*[![:space:]]}"}"
+        _value="$(_gsc_config_unquote "${_value}")"
+
+        case "${_key}" in
+            _cs_version|VERSION_NUM)
+                _cs_version="$(_gsc_expand_healthcheck_value "${_value}")"
+                # shellcheck disable=SC2034
+                VERSION_NUM="${_cs_version}"
+                ;;
+            _prom_server)
+                _prom_server="$(_gsc_expand_healthcheck_value "${_value}")"
+                ;;
+            _prom_port)
+                _prom_port="$(_gsc_expand_healthcheck_value "${_value}")"
+                ;;
+            _prom_protocol)
+                _prom_protocol="$(_gsc_expand_healthcheck_value "${_value}")"
+                ;;
+            _prom_time_stamp)
+                _prom_time_stamp="$(_gsc_expand_healthcheck_value "${_value}")"
+                ;;
+            _install_dir)
+                _install_dir="$(_gsc_expand_healthcheck_value "${_value}")"
+                ;;
+            PROM_CMD_PARAM_HOURLY|_prom_cmd_param_hourly)
+                PROM_CMD_PARAM_HOURLY="$(_gsc_expand_healthcheck_value "${_value}")"
+                ;;
+            PROM_CMD_PARAM_DAILY|_prom_cmd_param_daily)
+                PROM_CMD_PARAM_DAILY="$(_gsc_expand_healthcheck_value "${_value}")"
+                ;;
+        esac
+    done < "${_file}"
+}
+
 # ── Option parsing ───────────────────────────────────────────────────────────
 while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -67,11 +133,11 @@ while [[ $# -gt 0 ]]; do
     esac
 done
 
-# Source config file if it exists to get Prometheus details
+# Load config file if it exists to get Prometheus details. Only known
+# healthcheck.conf keys are parsed; arbitrary shell is deliberately ignored.
 if [[ -f "${_config_file}" ]]; then
-    gsc_log_info "Sourcing configuration from ${_config_file}"
-    # shellcheck disable=SC1090
-    . "${_config_file}"
+    gsc_log_info "Loading configuration from ${_config_file}"
+    _load_healthcheck_config "${_config_file}"
 fi
 
 # ── Setup Output Capture ─────────────────────────────────────────────────────

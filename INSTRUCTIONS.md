@@ -84,13 +84,50 @@ sudo ./gsc_prometheus.sh \
   --replace
 ```
 
+### Pslice and psnap decode examples
+
+Start Prometheus directly from a pslice PMC archive with the Go direct TSDB path:
+
+```bash
+sudo ./gsc_prometheus.sh \
+  -c ACME \
+  -s 17762026 \
+  -f ./cluster.example.pmc.tar.gz \
+  -b ./prom \
+  --pslice-mode direct \
+  --pslice-tsdb /home/dablake/src/advanced_diag_and_helpers/bin/pslice_tsdb \
+  --pslice-workers 16 \
+  --replace
+```
+
+Use `--prepare-only` with the same pslice or psnap command to measure data preparation without starting a container.
+
+After a psnap is running, decode it with `diagpsnapdecoder` against the selected Prometheus port:
+
+```bash
+/opt/sdt/diagtools/diagpsnapdecoder \
+  -c 127.0.0.1 \
+  -n <prometheus-port> \
+  -e 2026-07-31T16:34:42Z \
+  -i 480 \
+  -s 60 \
+  -k http \
+  -p psnap_info_17762026
+```
+
 | Flag | Description |
 |------|-------------|
 | `-c` | Customer identifier |
 | `-s` | Service request number |
-| `-f` | Path to `.tar.xz` snapshot file |
+| `-f` | Path to `.tar.xz` psnap or `.pmc.tar.gz` pslice archive |
 | `-b` | Base directory for extraction |
 | `--replace` | Remove and replace an existing container of the same name |
+| `--pslice-mode shell\|direct` | Select pslice assembly mode; `direct` calls `pslice_tsdb` |
+| `--pslice-tsdb PATH` | Path to direct pslice TSDB writer |
+| `--pslice-workers N` | Parallel pslice workers; use `16` as the current direct-mode benchmark candidate |
+| `--promtool PATH` | `promtool` path for shell pslice assembly and validation |
+| `--prepare-only` | Prepare data and config, then skip port selection and container startup |
+| `--timings`, `--no-timings` | Enable or disable stage timing lines |
 | `--engine auto\|docker\|podman` | Container engine (default: auto) |
 | `--image IMAGE` | Prometheus image (default: `docker.io/prom/prometheus:latest`) |
 | `--keep-container` | Do not use `--rm`; leave container after exit |

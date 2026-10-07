@@ -12,24 +12,35 @@ import (
 	"os"
 )
 
-func getSecret() []byte {
+func getSecret() ([]byte, error) {
 	key := os.Getenv("GSC_VAULT_KEY")
 	if key == "" {
 		seedFile := os.ExpandEnv("$HOME/.gsc_vault_seed")
 		if _, err := os.Stat(seedFile); os.IsNotExist(err) {
 			newSeed := make([]byte, 32)
-			rand.Read(newSeed)
-			os.WriteFile(seedFile, []byte(hex.EncodeToString(newSeed)), 0600)
+			if _, err := io.ReadFull(rand.Reader, newSeed); err != nil {
+				return nil, err
+			}
+			if err := os.WriteFile(seedFile, []byte(hex.EncodeToString(newSeed)), 0600); err != nil {
+				return nil, err
+			}
 		}
-		data, _ := os.ReadFile(seedFile)
+		data, err := os.ReadFile(seedFile)
+		if err != nil {
+			return nil, err
+		}
 		key = string(data)
 	}
 	hash := sha256.Sum256([]byte(key))
-	return hash[:]
+	return hash[:], nil
 }
 
 func encrypt(plaintext string) (string, error) {
-	block, err := aes.NewCipher(getSecret())
+	secret, err := getSecret()
+	if err != nil {
+		return "", err
+	}
+	block, err := aes.NewCipher(secret)
 	if err != nil {
 		return "", err
 	}
@@ -50,7 +61,11 @@ func decrypt(cipherhex string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	block, err := aes.NewCipher(getSecret())
+	secret, err := getSecret()
+	if err != nil {
+		return "", err
+	}
+	block, err := aes.NewCipher(secret)
 	if err != nil {
 		return "", err
 	}
@@ -72,13 +87,23 @@ func decrypt(cipherhex string) (string, error) {
 
 func main() {
 	op := flag.String("op", "", "Operation: encrypt or decrypt")
+	stdin := flag.Bool("stdin", false, "Read value from stdin instead of argv")
 	flag.Parse()
 
-	if flag.NArg() < 1 {
-		os.Exit(1)
+	var val string
+	if *stdin {
+		data, err := io.ReadAll(os.Stdin)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+			os.Exit(1)
+		}
+		val = string(data)
+	} else {
+		if flag.NArg() < 1 {
+			os.Exit(1)
+		}
+		val = flag.Arg(0)
 	}
-
-	val := flag.Arg(0)
 	switch *op {
 	case "encrypt":
 		res, err := encrypt(val)
