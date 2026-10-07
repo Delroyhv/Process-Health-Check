@@ -1,6 +1,6 @@
 .TH GSC_PROMETHEUS 1 "2026-02-25" "Process Health v1.1.52" "HCP Cloud Scale Health Check"
 .SH NAME
-gsc_prometheus.sh \- extract a Prometheus snapshot and run it in Docker or Podman
+gsc_prometheus.sh \- extract a Prometheus snapshot or pslice and run it in Docker or Podman
 .SH SYNOPSIS
 .B sudo gsc_prometheus.sh
 .B \-s
@@ -16,6 +16,8 @@ gsc_prometheus.sh \- extract a Prometheus snapshot and run it in Docker or Podma
 .B gsc_prometheus.sh
 extracts a Prometheus snapshot archive
 .RI ( psnap_*.tar.xz )
+or pslice archive
+.RI ( *.pmc.tar.gz )
 into a working directory and starts a Prometheus container (using Docker
 or Podman, auto-detected) that serves the snapshot data.
 .PP
@@ -81,7 +83,9 @@ to form the unique working directory and container name.
 .TP
 .BR \-f ", " \-\-snapshot\-file " \fIPATH\fR"
 Path to the Prometheus snapshot archive
-.RI ( psnap_*.tar.xz ).
+.RI ( psnap_*.tar.xz )
+or pslice archive
+.RI ( *.pmc.tar.gz ).
 Must be an existing file.
 .TP
 .BR \-b ", " \-\-base\-directory " \fIPATH\fR"
@@ -100,7 +104,14 @@ Key=value config file.  Supports the same keys as the CLI options:
 .IR max_port ,
 .IR exclude_ports ,
 .IR engine ,
-.IR image .
+.IR image ,
+.IR promtool ,
+.IR pslice_push ,
+.IR pslice_tsdb ,
+.IR pslice_mode ,
+.IR pslice_workers ,
+and
+.IR timings .
 CLI options take precedence over config file values.
 .TP
 .B \-\-engine " auto|docker|podman"
@@ -112,6 +123,24 @@ Force the container engine.  Default:
 Prometheus container image to use.
 Default:
 .I docker.io/prom/prometheus:latest
+.TP
+.B \-\-promtool " PATH"
+Path to the Prometheus promtool binary used for shell pslice assembly.
+.TP
+.B \-\-pslice-push " PATH"
+Path to pslice_push.sh used for shell pslice-to-TSDB assembly.
+.TP
+.B \-\-pslice-mode " shell|direct"
+Select pslice assembly mode. The direct mode calls pslice_tsdb. Default: shell.
+.TP
+.B \-\-pslice-tsdb " PATH"
+Path to pslice_tsdb used when direct pslice assembly is selected.
+.TP
+.B \-\-pslice-workers " N"
+Number of parallel pslice workers. Direct mode defaults to 16 when unset.
+.TP
+.BR \-\-timings ", " \-\-no-timings
+Enable or disable timing lines for major stages. Timings are enabled by default.
 .TP
 .B \-\-replace
 Remove any existing container with the same name before starting.
@@ -140,6 +169,9 @@ insufficient.
 .TP
 .B \-\-estimate\-only
 Print space estimate and exit without extracting or starting the container.
+.TP
+.B \-\-prepare\-only
+Prepare the Prometheus data directory and config file, then exit before port selection and container startup.
 .TP
 .B \-\-no\-space\-check
 Disable free-space checking even when
@@ -176,11 +208,27 @@ Override the path to
 Override the directory used to store the last-used-port file.
 Default:
 .I /var/log/gsc_prometheus
+.TP
+.B GSC_PROMTOOL
+Default promtool path for shell pslice assembly.
+.TP
+.B GSC_PSLICE_PUSH
+Default pslice_push.sh path for shell pslice assembly.
+.TP
+.B GSC_PSLICE_MODE
+Default pslice assembly mode, shell or direct.
+.TP
+.B GSC_PSLICE_TSDB
+Default pslice_tsdb path for direct pslice assembly.
+.TP
+.B GSC_PROM_TIMINGS
+Set to 0 to disable timing lines by default.
 .SH FILES
 .TP
 .I BASEDIR/CUSTOMER/SR/prom/data/
 Extracted snapshot data directory.  Mounted into the container as
 .IR /prometheus .
+For pslice input, this directory contains assembled Prometheus TSDB blocks.
 .TP
 .I BASEDIR/CUSTOMER/SR/prom/prometheus.yml
 Minimal Prometheus configuration written by the script.
@@ -218,6 +266,25 @@ sudo gsc_prometheus.sh \e
     \-s 05304447 \-c AcmeCorp \e
     \-f psnap_2026-Jul-04_12-53-12.tar.xz \e
     \-b /opt/prom_instances \-\-replace
+.EE
+.SS Prepare a pslice archive with the direct TSDB path
+.EX
+sudo gsc_prometheus.sh \e
+    \-s 05304447 \-c AcmeCorp \e
+    \-f cluster.example.pmc.tar.gz \e
+    \-b /opt/prom_instances \e
+    \-\-pslice-mode direct \e
+    \-\-pslice-tsdb /opt/sdt/diagtools/pslice_tsdb \e
+    \-\-pslice-workers 16 \e
+    \-\-prepare-only
+.EE
+.SS Load a pslice archive with the shell path
+.EX
+sudo gsc_prometheus.sh \e
+    \-s 05304447 \-c AcmeCorp \e
+    \-f cluster.example.pmc.tar.gz \e
+    \-b /opt/prom_instances \e
+    \-\-promtool /opt/sdt/diagtools/promtool
 .EE
 .SH SEE ALSO
 .BR expand_hcpcs_support (1),

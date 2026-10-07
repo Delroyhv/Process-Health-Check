@@ -373,23 +373,37 @@ _GSC_SUDO_PASS_VAULTED=""
 gsc_vault_encrypt() {
   local _bin
   _bin="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/gsc_vault"
-  if [[ -x "${_bin}" ]]; then "${_bin}" -op encrypt "$1"; else echo "$1"; fi
+  [[ -x "${_bin}" ]] || return 1
+  printf '%s' "$1" | "${_bin}" -op encrypt --stdin
 }
 
 gsc_vault_decrypt() {
   local _bin
   _bin="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/gsc_vault"
-  if [[ -x "${_bin}" ]]; then "${_bin}" -op decrypt "$1"; else echo "$1"; fi
+  [[ -x "${_bin}" ]] || return 1
+  printf '%s' "$1" | "${_bin}" -op decrypt --stdin
 }
 
 gsc_prompt_sudo_password() {
   if [[ -n "${_GSC_SUDO_PASS_VAULTED}" ]] || sudo -n true 2>/dev/null; then return 0; fi
   local _pass; printf "Password for sudo: " >&2; read -rs _pass; printf "\n" >&2
-  [[ -n "${_pass}" ]] && _GSC_SUDO_PASS_VAULTED=$(gsc_vault_encrypt "${_pass}")
+  if [[ -n "${_pass}" ]]; then
+    if ! _GSC_SUDO_PASS_VAULTED=$(gsc_vault_encrypt "${_pass}"); then
+      _GSC_SUDO_PASS_VAULTED=""
+      gsc_log_warn "gsc_vault is unavailable; relying on sudo's credential cache instead of storing the password."
+      printf '%s\n' "${_pass}" | sudo -S -v >/dev/null 2>&1 || true
+    fi
+  fi
 }
 
 gsc_sudo() {
-  if sudo -n true 2>/dev/null; then sudo "$@"; elif [[ -n "${_GSC_SUDO_PASS_VAULTED}" ]]; then gsc_vault_decrypt "${_GSC_SUDO_PASS_VAULTED}" | sudo -S "$@"; else sudo "$@"; fi
+  if sudo -n true 2>/dev/null; then
+    sudo "$@"
+  elif [[ -n "${_GSC_SUDO_PASS_VAULTED}" ]]; then
+    gsc_vault_decrypt "${_GSC_SUDO_PASS_VAULTED}" | sudo -S "$@"
+  else
+    sudo "$@"
+  fi
 }
 
 # -----------------------------
@@ -411,6 +425,10 @@ gsc_container_cleanup() {
   local _override="$3"
   local _volumes="${4:-0}"
   local _base_dir="${5:-}"
+  local _base_abs=""
+  if [[ -n "${_base_dir}" && -d "${_base_dir}" ]]; then
+    _base_abs="$(cd "${_base_dir}" && pwd -P)"
+  fi
 
   local _containers
   _containers=$("${_runtime}" ps -a --format '{{.Names}}' | grep -E "${_pattern}" || true)
@@ -432,6 +450,15 @@ gsc_container_cleanup() {
 
   local _name
   for _name in ${_containers}; do
+    local _cleanup_target=""
+    if [[ "${_volumes}" -eq 1 && "${_name}" =~ ^gsc_prometheus_ ]]; then
+      local _data_mount=""
+      _data_mount=$("${_runtime}" inspect --format '{{range .Mounts}}{{if eq .Destination "/prometheus"}}{{.Source}}{{end}}{{end}}' "${_name}" 2>/dev/null || true)
+      if [[ -n "${_base_abs}" && -n "${_data_mount}" && "${_data_mount}" == "${_base_abs%/}"/*/prom/data && -d "${_data_mount}" ]]; then
+        _cleanup_target="${_data_mount%/prom/data}"
+      fi
+    fi
+
     gsc_log_info "Stopping and removing container: ${_name}"
     "${_runtime}" stop "${_name}" >/dev/null 2>&1 || true
     "${_runtime}" rm -f "${_name}" >/dev/null 2>&1 || true
@@ -443,14 +470,11 @@ gsc_container_cleanup() {
     fi
 
     if [[ "${_volumes}" -eq 1 ]]; then
-      local _target=""
-      if [[ "${_name}" =~ ^gsc_prometheus_ ]]; then
-         _target="${_base_dir}"
-      fi
-
-      if [[ -n "${_target}" && -d "${_target}" ]]; then
-        gsc_log_info "Deleting data directory: ${_target}"
-        rm -rf "${_target}"
+      if [[ -n "${_cleanup_target}" && -d "${_cleanup_target}" ]]; then
+        gsc_log_info "Deleting managed data directory: ${_cleanup_target}"
+        rm -rf -- "${_cleanup_target}"
+      elif [[ "${_name}" =~ ^gsc_prometheus_ ]]; then
+        gsc_log_warn "Skipping volume cleanup for ${_name}; could not identify a managed data directory under ${_base_dir}."
       fi
     fi
   done
@@ -520,7 +544,7 @@ gsc_pretty_bytes() {
   local _scale=1
   local _i=0
   for ((i=0; i<${#_units[@]}; i++)); do
-    if (( _bytes < 1024**($i+1) )); then _scale=$((1024**$i)); break; fi
+    if (( _bytes < 1024**(i+1) )); then _scale=$((1024**i)); break; fi
   done
   local _val
   _val=$(echo "scale=1; ${_bytes} / ${_scale}" | bc)
@@ -655,6 +679,48 @@ gsc_print_space_estimate() {
 }
 
 # -----------------------------
+# Stage timing helpers
+# -----------------------------
+gsc_now_s() {
+  date +%s
+}
+
+gsc_log_timing() {
+  local _label="$1" _start="$2" _end
+  case "${_timing_enabled:-1}" in 1|true|yes) ;; *) return 0 ;; esac  # callers may disable via _timing_enabled
+  _end="$(gsc_now_s)"
+  gsc_log_info "Timing ${_label}: $((_end - _start))s"
+}
+
+# -----------------------------
+# Archive path validation
+# -----------------------------
+gsc_archive_member_is_safe() {
+  local _member="$1"
+  [[ -n "${_member}" ]] || return 1
+  [[ "${_member}" != /* ]] || return 1
+  [[ "${_member}" == "." || "${_member}" == "./" ]] && return 0  # archive root entry is harmless
+  [[ "${_member}" != ".." && "${_member}" != ../* && "${_member}" != */../* && "${_member}" != */.. ]] || return 1
+  return 0
+}
+
+gsc_validate_tar_members() {
+  local _archive="$1" _xz_threads="${2:-}" _member  # with _xz_threads set, list via threaded xz; else tar auto-detects
+  while IFS= read -r _member; do
+    if ! gsc_archive_member_is_safe "${_member}"; then
+      gsc_log_error "Unsafe path in archive ${_archive}: ${_member}"
+      return 1
+    fi
+  done < <(
+    if [[ -n "${_xz_threads}" ]]; then
+      xz -dc -T"${_xz_threads}" -- "${_archive}" | tar -tf -
+    else
+      tar -tf "${_archive}"
+    fi
+  )
+}
+
+# -----------------------------
 # Progress tool detection
 # -----------------------------
 _have_pv=0
@@ -689,7 +755,7 @@ handleBasicOptions() {
   [[ -n "${_cluster_name}" || -n "${_file_name}" ]] || { gsc_log_error "option -c or -f must be specified"; usage; exit 1; }
   [[ -n "${_dir_name}" ]] || _dir_name="supportLogs"
 }
-createDir() { [[ ! -d "${_dir_name}" ]] && mkdir -p "${_dir_name}" || true; }
+createDir() { [[ -d "${_dir_name}" ]] || mkdir -p "${_dir_name}"; }
 hcpcs_json_body_from_file() { local _file="$1"; [[ -r "${_file}" ]] || return 1; sed -n '/^[[:space:]]*[{[]/,$p' "${_file}"; }
 
 # Auto-setup _log_file_name

@@ -26,6 +26,12 @@ else
         _have_progress=0
         gsc_log_info "gsc_core.sh not found – no pv/progress detection."
     }
+    gsc_now_s()      { date +%s; }
+    gsc_log_timing() { gsc_log_info "Timing $1: $(( $(gsc_now_s) - $2 ))s"; }
+    gsc_validate_tar_members() {  # fail closed: path validation lives in gsc_core.sh
+        gsc_log_error "gsc_core.sh not found – cannot validate archive paths in $1 (use --trust-archive to skip)."
+        return 1
+    }
 fi
 
 ###############################################################################
@@ -57,6 +63,10 @@ _prom_server_set=0
 _prom_port_set=0
 _cs_version_set=0
 _install_dir_set=0
+_jobs=1
+_xz_threads="${GSC_XZ_THREADS:-0}"
+_progress_mode="${GSC_PROGRESS:-auto}"  # auto | always | never
+_validate_archives="${GSC_VALIDATE_ARCHIVES:-1}"
 
 ###############################################################################
 # Usage
@@ -70,6 +80,8 @@ Usage:
 
 Core options:
   -r, --root-dir DIR        Root directory to search from (default: .)
+  -j, --jobs N              Number of support log archives to extract in
+                            parallel (default: 1)
       --no-healthcheck      Skip healthcheck generation for psnap files
       --healthcheck-only    Only operate on healthcheck config (no unpack)
       -u, --update          In --healthcheck-only mode, update existing
@@ -91,6 +103,12 @@ Other:
   -e, --estimate            Enable pre-extract space check (warn/fail thresholds)
       --estimate-only       Only run size/space estimate (no extraction)
       --no-space-check      Disable free-space safety check even if enabled
+      --xz-threads N        Threads passed to xz -T (default: GSC_XZ_THREADS
+                            or 0 for auto)
+      --progress auto|always|never
+                            Control pv progress display (default: auto)
+      --trust-archive       Skip tar member path validation before extraction
+                            for maximum speed on trusted local bundles
   -h, --help                Show this help and exit
   -V, --version             Show script version and exit
 
@@ -122,6 +140,12 @@ _parse_args() {
                 [ "$#" -gt 0 ] || gsc_die "Missing argument for --root-dir"
                 _root_dir="$1"
                 ;;
+            -j|--jobs)
+                shift
+                [ "$#" -gt 0 ] || gsc_die "Missing argument for --jobs"
+                [[ "$1" =~ ^[0-9]+$ && "$1" -gt 0 ]] || gsc_die "--jobs must be a positive integer"
+                _jobs="$1"
+                ;;
             --no-healthcheck)
                 _no_healthcheck=1
                 _mode="unpack_only"
@@ -142,6 +166,23 @@ _parse_args() {
             --no-space-check|--no_space_check)
                 _space_check_enabled=0
                 _estimate_only=0
+                ;;
+            --xz-threads|--xz_threads)
+                shift
+                [ "$#" -gt 0 ] || gsc_die "Missing argument for --xz-threads"
+                [[ "$1" =~ ^[0-9]+$ ]] || gsc_die "--xz-threads must be a non-negative integer"
+                _xz_threads="$1"
+                ;;
+            --progress)
+                shift
+                [ "$#" -gt 0 ] || gsc_die "Missing argument for --progress"
+                case "$1" in
+                    auto|always|never) _progress_mode="$1" ;;
+                    *) gsc_die "--progress must be auto, always, or never" ;;
+                esac
+                ;;
+            --trust-archive|--trust_archive)
+                _validate_archives=0
                 ;;
             -P|--psnap)
                 shift
@@ -202,7 +243,7 @@ _parse_args() {
 ###############################################################################
 _update_cs_version_from_setup() {
     # If user already provided -o/--os_version, do not override
-    if [ -n "${_cs_version}" ]; then
+    if [ "${_cs_version_set}" -eq 1 ]; then
         return 0
     fi
 
@@ -251,9 +292,76 @@ _find_support_logs_files() {
     find "${_root_dir}" -type f -name '*supportLogs_*.tar*.xz' ! -name 'log_*' ! -name '*diag*' 2>/dev/null | sort
 }
 
+_running_jobs_count() {
+    jobs -pr | wc -l | awk '{print $1}'
+}
+
+_extract_support_logs_list() {
+    local -a _files=("$@")
+    local _file _pid _rc=0
+    local -a _pids=()
+
+    if [[ "${#_files[@]}" -eq 0 ]]; then
+        return 0
+    fi
+
+    if [[ "${_jobs}" -le 1 || "${#_files[@]}" -le 1 ]]; then
+        for _file in "${_files[@]}"; do
+            _extract_support_log "${_file}"
+        done
+        return 0
+    fi
+
+    gsc_log_info "Extracting ${#_files[@]} support logs with jobs=${_jobs}"
+    for _file in "${_files[@]}"; do
+        while [[ "$(_running_jobs_count)" -ge "${_jobs}" ]]; do
+            sleep 1
+        done
+        (
+            _extract_support_log "${_file}"
+        ) &
+        _pids+=("$!")
+    done
+
+    for _pid in "${_pids[@]}"; do
+        if ! wait "${_pid}"; then
+            _rc=1
+        fi
+    done
+
+    return "${_rc}"
+}
+
+_log_xz_parallelism() {
+    local _archive="$1"
+    local _info _blocks _sizes
+
+    command -v xz >/dev/null 2>&1 || return 0
+    _info="$(xz --robot -lvv -- "${_archive}" 2>/dev/null || true)"
+    [[ -n "${_info}" ]] || return 0
+
+    _blocks="$(printf '%s\n' "${_info}" | awk '$1=="totals"{print $3}' | tail -n1)"
+    _sizes="$(printf '%s\n' "${_info}" | awk '$1=="totals"{print $11}' | tail -n1)"
+
+    if [[ "${_blocks:-0}" =~ ^[0-9]+$ && "${_blocks}" -gt 1 && "${_sizes}" == "yes" ]]; then
+        gsc_log_info "xz parallelism: ${_blocks} blocks with size metadata; xz -T${_xz_threads} can use threaded decompression."
+    elif [[ "${_blocks:-0}" =~ ^[0-9]+$ ]]; then
+        gsc_log_info "xz parallelism: ${_blocks} block(s), size metadata=${_sizes:-unknown}; decompression may be effectively single-threaded."
+    fi
+}
+
+_use_pv() {
+    [[ "${_have_pv}" -eq 1 ]] || return 1
+    case "${_progress_mode}" in
+        always) return 0 ;;
+        never) return 1 ;;
+        auto) [[ -t 2 ]] ;;
+    esac
+}
+
 _extract_support_log() {
     local _file="$1"
-    local _dir _base _target_dir _ts _extract_dir
+    local _dir _base _target_dir _ts _extract_dir _stage_dir _start _validate_start _extract_start _setup_start
 
     _dir="$(dirname -- "${_file}")"
     _base="$(basename -- "${_file}")"
@@ -288,33 +396,72 @@ _extract_support_log() {
         return
     fi
 
-    mkdir -p "${_extract_dir}"
+    _start="$(gsc_now_s)"
+    _stage_dir="${_extract_dir}.partial.$$"
+    if [ -e "${_stage_dir}" ]; then
+        gsc_die "Temporary extraction path already exists: ${_stage_dir}"
+    fi
+    mkdir -p "${_stage_dir}"
     if [[ "${_space_check_enabled:-0}" -eq 1 ]]; then
-        gsc_print_space_estimate "${_file}" "${_extract_dir}" || true
-        if ! gsc_check_extract_space "${_file}" "${_extract_dir}"; then
+        gsc_print_space_estimate "${_file}" "${_stage_dir}" || true
+        if ! gsc_check_extract_space "${_file}" "${_stage_dir}"; then
+            rm -rf -- "${_stage_dir}" 2>/dev/null || true
             gsc_die "Insufficient space to extract ${_file} into ${_extract_dir}"
         fi
     fi
     if [[ "${_estimate_only:-0}" -eq 1 ]]; then
         gsc_log_info "Estimate-only mode: not extracting ${_file}"
+        rm -rf -- "${_stage_dir}" 2>/dev/null || true
         return 0
     fi
     gsc_log_info "Extracting Support Log: ${_file} -> ${_extract_dir}"
+    _log_xz_parallelism "${_file}"
 
-    if [ "${_have_pv}" -eq 1 ]; then
-        pv "${_file}" | xz -d -T0 | tar -x -f - -C "${_extract_dir}"
+    if [[ "${_validate_archives}" -eq 1 ]]; then
+        _validate_start="$(gsc_now_s)"
+        gsc_validate_tar_members "${_file}" "${_xz_threads}" || {
+            rm -rf -- "${_stage_dir}" 2>/dev/null || true
+            return 1
+        }
+        gsc_log_timing "archive validation ${_base}" "${_validate_start}"
     else
-        xz -d -T0 -c "${_file}" | tar -x -f - -C "${_extract_dir}"
+        gsc_log_warn "Skipping archive path validation for trusted archive: ${_file}"
     fi
+
+    _extract_start="$(gsc_now_s)"
+    if _use_pv; then
+        if ! pv -ptebar "${_file}" | xz -dc -T"${_xz_threads}" -- | tar --no-same-owner --no-same-permissions -x -f - -C "${_stage_dir}"; then
+            rm -rf -- "${_stage_dir}" 2>/dev/null || true
+            return 1
+        fi
+    else
+        if ! xz -dc -T"${_xz_threads}" -- "${_file}" | tar --no-same-owner --no-same-permissions -x -f - -C "${_stage_dir}"; then
+            rm -rf -- "${_stage_dir}" 2>/dev/null || true
+            return 1
+        fi
+    fi
+    gsc_log_timing "extract ${_base}" "${_extract_start}"
+
+    if [ -d "${_extract_dir}" ] && [ -n "$(ls -A "${_extract_dir}" 2>/dev/null || true)" ]; then
+        rm -rf -- "${_stage_dir}" 2>/dev/null || true
+        gsc_log_warn "Support Log extract dir became non-empty during extraction, skipping final rename: ${_extract_dir}"
+        return
+    fi
+    rmdir "${_extract_dir}" 2>/dev/null || true
+    mv -- "${_stage_dir}" "${_extract_dir}"
 
     gsc_log_info "Support Log extracted: ${_extract_dir}"
 
     # After extraction, try to set _cs_version from setup.json if not already set
+    _setup_start="$(gsc_now_s)"
     _update_cs_version_from_setup "${_extract_dir}"
+    gsc_log_timing "setup.json scan ${_base}" "${_setup_start}"
+    gsc_log_timing "support log total ${_base}" "${_start}"
 }
 
 _process_support_logs() {
     local _support_list
+    local -a _files=()
 
     # If the user explicitly provided support log files with -f/--file in
     # normal mode, prefer those over auto-discovery.
@@ -326,8 +473,9 @@ _process_support_logs() {
                 gsc_log_warn "Support log file not found, skipping: ${_file}"
                 continue
             fi
-            _extract_support_log "${_file}"
+            _files+=("${_file}")
         done
+        _extract_support_logs_list "${_files[@]}"
         return
     fi
 
@@ -343,8 +491,9 @@ _process_support_logs() {
 
     while IFS= read -r _file; do
         [ -n "${_file}" ] || continue
-        _extract_support_log "${_file}"
+        _files+=("${_file}")
     done <<< "${_support_list}"
+    _extract_support_logs_list "${_files[@]}"
 }
 
 ###############################################################################
@@ -554,6 +703,8 @@ _process_single_psnap() {
         mv -f "${_psnap_xz}" "${_target_psnap}"
         gsc_log_info "Moved psnap into SupportLog directory: ${_target_psnap}"
     fi
+
+    _update_cs_version_from_setup "${_support_dir}"
 
     if [ "${_no_healthcheck}" -eq 1 ] && [ "${_mode}" != "healthcheck_only" ]; then
         gsc_log_info "--no-healthcheck set, not writing healthcheck config for ${_target_psnap}"
