@@ -14,7 +14,7 @@ A health check and monitoring toolkit for **HCP Cloud Scale** (Hitachi Vantara) 
 | `jq` | JSON processing (required) |
 | `awk`, `grep`, `sed`, `find`, `tee` | Core utilities |
 | `docker` or `podman` | Running Prometheus containers |
-| `go` (optional) | Rebuilding the `partition_growth` binary |
+| `go` (optional) | Rebuilding Go helpers, including `gsc_vault` |
 | `gnuplot-nox` | Generating ASCII line graphs |
 | `sudo` | Required for `gsc_prometheus.sh` and cleanup operations |
 
@@ -29,6 +29,7 @@ make test
 ```
 
 This runs:
+- `./regression_vault.sh`
 - `./regression_partition_growth.sh`
 - `./regression_chk_alerts.sh`
 - `./regression_gsc_grafana_ingest.sh`
@@ -90,6 +91,22 @@ When `gsc_healthcheck.sh` is invoked, it performs the following sequence of oper
 ### Sudo Password Management
 
 `gsc_healthcheck.sh` transparently handles `sudo` password prompting. If `sudo` access requires a password, you will be prompted once at the beginning of the script execution. The password is then securely stored using `gsc_vault` (AES-encrypted) and used for all subsequent `sudo` operations without re-prompting. This vaulted password is automatically wiped from memory when `gsc_healthcheck.sh` completes.
+
+### Credential vault for other programs
+
+`gsc_vault` can save a user ID and password for each bucket name in one encrypted file. The parent directory must already exist. When run in a terminal, `write` prompts for the user ID and reads the password without displaying it. Programs can pass the user ID with `-username` and send the password through stdin. Writing the same bucket name again replaces that bucket's credentials while preserving other buckets.
+
+See the [vault README](docs/gsc_vault/README.md), [usage guide](docs/gsc_vault/USAGE.md), and [runbook](docs/gsc_vault/RUNBOOK.md) for Makefile commands, program examples, backup, and troubleshooting.
+
+```bash
+install -d -m 700 "$HOME/.local/share/hcpcs"
+./gsc_vault -op write -file "$HOME/.local/share/hcpcs/credentials.vault" -bucket my-bucket
+./gsc_vault -op read -file "$HOME/.local/share/hcpcs/credentials.vault" -bucket my-bucket -field user
+./gsc_vault -op read -file "$HOME/.local/share/hcpcs/credentials.vault" -bucket my-bucket -field password
+./gsc_vault -op read -file "$HOME/.local/share/hcpcs/credentials.vault" -bucket my-bucket -field both
+```
+
+Single-field reads return raw bytes without a trailing newline; `both` returns JSON. The encrypted file and its update lock are created with mode `0600`. Reads must use the same `GSC_VAULT_KEY`, or the same user's `~/.gsc_vault_seed` when that environment variable is unset. Omitting `-bucket` continues to access the original single credential record. The existing `encrypt` and `decrypt` operations remain available for stdin-based callers.
 
 ---
 
@@ -335,7 +352,7 @@ Prometheus metric definitions with query, warning threshold, and error threshold
 | `chk_collected_metrics.sh` | Validates quality of pre-collected metrics |
 | `gsc_library.sh` | Shared logging library (sourced by all scripts) |
 | `gsc_core.sh` | Core runtime: strict mode, container helpers, safe tar, dependency checks, secure sudo management |
-| `gsc_vault.go` | Go utility for AES-encrypted credential storage used by secure sudo management |
+| `gsc_vault.go` | Go utility for encrypted credential files and secure sudo management |
 
 Service-specific scripts for HCP software versions 25 and 26 are in `services_sh_25/` and `services_sh_26/`.
 
