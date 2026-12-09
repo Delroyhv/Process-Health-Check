@@ -15,7 +15,7 @@ This repository is a Bash-first health-check toolkit for HCP Cloud Scale support
 
 ## Coding Style & Naming Conventions
 
-Use Bash with `#!/usr/bin/env bash`, `set` options appropriate to the script, quoted variable expansions, and `local` variables inside functions. Keep user-facing summaries concise and write operational detail to logs. New check scripts should follow the existing `chk_<area>.sh` pattern; test scripts should use `test_<feature>.sh`. Centralize common logic in `gsc_core.sh` to keep behavior consistent. Format Go code with `gofmt`.
+Use Bash with `#!/usr/bin/env bash`, `set` options appropriate to the script, quoted variable expansions, and `local` variables inside functions. Keep user-facing summaries concise and write operational detail to logs. New check scripts should follow the existing `chk_<area>.sh` pattern; tracked regression scripts should use `regression_<feature>.sh`. Centralize common logic in `gsc_core.sh` to keep behavior consistent. Format Go code with `gofmt`.
 
 ## Testing Guidelines
 

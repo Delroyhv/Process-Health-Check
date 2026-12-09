@@ -37,6 +37,7 @@ bundle: readme
 	  --exclude='*.log.*' \
 	  --exclude='._*' \
 	  --exclude='./test_*.sh' \
+	  --exclude='./regression_*.sh' \
 	  --exclude='./test_*.go' \
 	  --exclude='./mock_curl.sh' \
 	  --exclude='./CODE.md' \
@@ -78,8 +79,8 @@ lint:
 
 test:
 	@echo "Running repository regression checks"
-	@./test_partition_growth.sh
-	@./test_chk_alerts.sh
-	@./test_gsc_grafana_ingest.sh
+	@./regression_partition_growth.sh
+	@./regression_chk_alerts.sh
+	@./regression_gsc_grafana_ingest.sh
 	@./test_gsc_grafana_datasources.sh
 	@cd hcpcs_alertengine && go test ./...

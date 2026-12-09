@@ -29,9 +29,10 @@ make test
 ```
 
 This runs:
-- `./test_partition_growth.sh`
-- `./test_chk_alerts.sh`
-- `./test_gsc_grafana_ingest.sh`
+- `./regression_partition_growth.sh`
+- `./regression_chk_alerts.sh`
+- `./regression_gsc_grafana_ingest.sh`
+- `./test_gsc_grafana_datasources.sh`
 - `cd hcpcs_alertengine && go test ./...`
 
 ### Benchmark Support Bundle Expansion
