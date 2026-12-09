@@ -5,7 +5,22 @@ VERSION := $(shell cat VERSION 2>/dev/null | tr -d '[:space:]')
 BUNDLE_NAME ?= process_health_$(VERSION)
 OUT ?= $(BUNDLE_NAME).tar.xz
 
-.PHONY: bundle lint bash-n docs readme test
+.PHONY: bundle lint bash-n docs readme test vault-build vault-test vault-help
+
+# See docs/gsc_vault/ for examples and operational instructions.
+vault-build:
+	@go build -o gsc_vault gsc_vault.go
+
+vault-test:
+	@./regression_vault.sh
+
+vault-help:
+	@echo 'Build:       make vault-build'
+	@echo 'Test:        make vault-test'
+	@echo 'Store:       ./gsc_vault -op write -file credentials.vault -bucket BUCKET'
+	@echo 'Read user:   ./gsc_vault -op read -file credentials.vault -bucket BUCKET -field user'
+	@echo 'Read secret: ./gsc_vault -op read -file credentials.vault -bucket BUCKET -field password'
+	@echo 'Read both:   ./gsc_vault -op read -file credentials.vault -bucket BUCKET -field both'
 
 readme:
 	@sed -i 's/^\*\*Current version:\*\* .*/\*\*Current version:\*\* $(VERSION)/' README.md
@@ -79,6 +94,7 @@ lint:
 
 test:
 	@echo "Running repository regression checks"
+	@$(MAKE) vault-test
 	@./regression_partition_growth.sh
 	@./regression_chk_alerts.sh
 	@./regression_gsc_grafana_ingest.sh

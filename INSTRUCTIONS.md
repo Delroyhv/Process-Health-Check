@@ -64,6 +64,8 @@ When `gsc_healthcheck.sh` is invoked, it performs the following sequence of oper
 
 `gsc_healthcheck.sh` transparently handles `sudo` password prompting. If `sudo` access requires a password, you will be prompted once at the beginning of the script execution. The password is then securely stored using `gsc_vault` (AES-encrypted) and used for all subsequent `sudo` operations without re-prompting. This vaulted password is automatically wiped from memory when `gsc_healthcheck.sh` completes.
 
+For other programs, `gsc_vault -op write -file credentials.vault -bucket NAME` prompts for a user ID and reads the password without displaying it. A program can instead pass `-username USER` and provide the password on stdin. Use `-op read -file credentials.vault -bucket NAME -field user|password|both` to retrieve one field or a JSON object containing both. Writing the same bucket updates its credentials without changing other buckets. Omitting `-bucket` accesses the original single credential record. The file is written with mode `0600`; reads require the same vault key or user seed.
+
 ---
 
 ### Run `runchk.sh`
@@ -215,7 +217,7 @@ Prometheus metric definitions with query, warning threshold, and error threshold
 | `chk_collected_metrics.sh` | Validates quality of pre-collected metrics |
 | `gsc_library.sh` | Shared logging library (sourced by all scripts) |
 | `gsc_core.sh` | Core runtime: strict mode, container helpers, safe tar, dependency checks, secure sudo management |
-| `gsc_vault.go` | Go utility for AES-encrypted credential storage used by secure sudo management |
+| `gsc_vault.go` | Go utility for encrypted credential files and secure sudo management |
 
 Service-specific scripts for HCP software versions 25 and 26 are in `services_sh_25/` and `services_sh_26/`.
 
