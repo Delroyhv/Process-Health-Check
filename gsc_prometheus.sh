@@ -62,6 +62,11 @@ _use_flock=0
 # Prefer fully-qualified image name to avoid podman short-name resolution issues
 _image="docker.io/prom/prometheus:latest"
 
+# Snapshot/pslice data is historical; Prometheus measures time retention from the
+# newest block, so the default 15d would let blocks compacted from the self-scrape
+# expire the case data. Keep it effectively forever unless overridden.
+_retention="${GSC_PROM_RETENTION:-100y}"
+
 _log_dir="/var/log/gsc_prometheus/hcpcs"
 _last_used_port_file="${_log_dir}/last_used_port.txt"
 _last_used_port=9090
@@ -90,6 +95,7 @@ Optional:
       --engine auto|docker|podman|query
                                    Container engine (default: auto); query detects installed engines
       --image IMAGE                Prometheus image (default: ${_image})
+      --retention DURATION         TSDB time retention, e.g. 100y, 30d (default: ${_retention})
       --promtool PATH              promtool path for pslice shell assembly / validation
       --pslice-push PATH           pslice_push.sh path (default: beside script)
       --pslice-mode shell|direct   pslice assembly mode (default: shell)
@@ -145,6 +151,7 @@ _read_config() {
       exclude_ports=*)   _exclude_ports_cfg="${_line#*=}" ;;
       engine=*)          _engine="${_line#*=}" ;;
       image=*)           _image="${_line#*=}" ;;
+      retention=*)       _retention="${_line#*=}" ;;
     esac
   done <"${_config_file}"
 }
@@ -420,7 +427,10 @@ _start_prometheus_container() {
     -p "${_port}:9090" \
     -v "${_data_dir}:/prometheus:z" \
     -v "${_prom_dir}/prometheus.yml:/etc/prometheus/prometheus.yml:ro,z" \
-    "${_image}"
+    "${_image}" \
+    --config.file=/etc/prometheus/prometheus.yml \
+    --storage.tsdb.path=/prometheus \
+    --storage.tsdb.retention.time="${_retention}"
 }
 
 _main() {
@@ -461,6 +471,7 @@ _main() {
       -C|--config-file|--config_file) _config_file="$2"; shift 2 ;;
       --engine) _engine="$2"; shift 2 ;;
       --image) _image="$2"; shift 2 ;;
+      --retention) _retention="$2"; shift 2 ;;
       --promtool) _promtool_path="$2"; shift 2 ;;
       --pslice-push|--pslice_push) _pslice_push_path="$2"; shift 2 ;;
       --pslice-tsdb|--pslice_tsdb) _pslice_tsdb_path="$2"; shift 2 ;;
@@ -515,6 +526,8 @@ _main() {
     shell|direct) ;;
     *) gsc_die "--pslice-mode must be shell or direct" ;;
   esac
+  [[ "${_retention}" =~ ^([0-9]+(y|w|d|h|ms|m|s))+$ ]] \
+    || gsc_die "--retention must be a Prometheus duration such as 100y or 30d (got '${_retention}')"
 
   if [[ ! -d "${_base_directory}" ]]; then
     gsc_log_warn "Base directory '${_base_directory}' does not exist. Creating it..."

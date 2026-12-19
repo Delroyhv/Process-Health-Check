@@ -9,6 +9,7 @@
 - Update `README.md`, `CODE.md`, and script help text to document the new Grafana and test workflows.
 
 ## Unreleased
+- gsc_prometheus.sh: Start Prometheus with `--storage.tsdb.retention.time` (default `100y`; `--retention`, config `retention=`, or `GSC_PROM_RETENTION`). The default 15d retention is measured from the newest block, so once the self-scrape compacted a current-time block (about 3h uptime) older snapshot/pslice blocks could be deleted. The image's default `--config.file` and `--storage.tsdb.path` are now passed explicitly because extra arguments replace them.
 - Archive older release bundles under `archive/` and ignore them in Git so future releases keep only the current release artifacts at the repo root.
 - `v1.4.3` release checksum file `process_health_v1.4.3.tar.xz.sha256` is now tracked so the release artifact can be verified from source control.
 
