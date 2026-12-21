@@ -95,8 +95,11 @@ lint:
 test:
 	@echo "Running repository regression checks"
 	@$(MAKE) vault-test
+	@./test_archive_validation.sh
+	@./test_expand_results.sh
 	@./regression_partition_growth.sh
 	@./regression_chk_alerts.sh
 	@./regression_gsc_grafana_ingest.sh
 	@./test_gsc_grafana_datasources.sh
 	@cd hcpcs_alertengine && go test ./...
+	@cd hcpcs_db && go test ./...

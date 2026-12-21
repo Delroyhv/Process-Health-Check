@@ -705,19 +705,28 @@ gsc_archive_member_is_safe() {
 }
 
 gsc_validate_tar_members() {
-  local _archive="$1" _xz_threads="${2:-}" _member  # with _xz_threads set, list via threaded xz; else tar auto-detects
+  local _archive="$1" _xz_threads="${2:-}" _member _listing
+  _listing="$(mktemp)" || return 1
+  gsc_add_tmp_file "${_listing}"
+
+  # Do not put the archive-listing command in process substitution: bash does
+  # not propagate that command's status to the surrounding while loop.
+  if [[ -n "${_xz_threads}" ]]; then
+    if ! xz -dc -T"${_xz_threads}" -- "${_archive}" | tar -tf - >"${_listing}"; then
+      gsc_log_error "Could not read archive member list: ${_archive}"
+      return 1
+    fi
+  elif ! tar -tf "${_archive}" >"${_listing}"; then
+    gsc_log_error "Could not read archive member list: ${_archive}"
+    return 1
+  fi
+
   while IFS= read -r _member; do
     if ! gsc_archive_member_is_safe "${_member}"; then
       gsc_log_error "Unsafe path in archive ${_archive}: ${_member}"
       return 1
     fi
-  done < <(
-    if [[ -n "${_xz_threads}" ]]; then
-      xz -dc -T"${_xz_threads}" -- "${_archive}" | tar -tf -
-    else
-      tar -tf "${_archive}"
-    fi
-  )
+  done <"${_listing}"
 }
 
 # -----------------------------

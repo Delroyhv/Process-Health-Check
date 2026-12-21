@@ -182,15 +182,33 @@ main() {
   _tmp_dir=$(mktemp -d)
   gsc_add_tmp_dir "${_tmp_dir}"              # will be cleaned up by gsc_cleanup
   _tmp_out="${_tmp_dir}/expand.out"
+  local _result_file="${_tmp_dir}/expanded.paths"
+  _expand_cmd+=("--result-file" "${_result_file}")
 
-  ( "${_expand_cmd[@]}" ) 2>&1 | tee "${_tmp_out}" || gsc_log_info "Expansion step finished."
+  local _expand_rc=0
+  set +e
+  ( "${_expand_cmd[@]}" ) 2>&1 | tee "${_tmp_out}"
+  _expand_rc=${PIPESTATUS[0]}
+  set -e
+  [[ "${_expand_rc}" -eq 0 ]] || gsc_die "Support bundle expansion failed (exit ${_expand_rc})."
 
   gsc_log_info "Step 2: Locating health check directories for SR ${_sr_number}..."
 
   local -a _target_dirs=()
+  local _sr_base_abs _allowed_base_abs
+  _sr_base_abs="$(cd "${_sr_base_dir}" && pwd -P)"
+  _allowed_base_abs="${_sr_base_abs}"
+  if [[ -n "${_support_log}" ]]; then
+    _allowed_base_abs="$(cd "$(dirname -- "${_support_log}")" && pwd -P)"
+  fi
   while IFS= read -r _d; do
-    [[ -n "${_d}" ]] && _target_dirs+=("${_d}")
-  done < <(find "${_sr_base_dir}" -maxdepth 1 -type d -name "20[0-9][0-9]-[0-9][0-9]-[0-9][0-9]_*" | sort)
+    [[ -n "${_d}" && -d "${_d}" ]] || continue
+    case "${_d}" in
+      "${_allowed_base_abs}"/*) ;;
+      *) gsc_die "Expansion returned a directory outside the SR root: ${_d}" ;;
+    esac
+    _target_dirs+=("${_d}")
+  done < <(sort -u "${_result_file}")
 
   [[ "${#_target_dirs[@]}" -gt 0 ]] || gsc_die "Could not find any health check directories for SR ${_sr_number}."
 

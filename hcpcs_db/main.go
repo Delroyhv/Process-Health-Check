@@ -79,6 +79,8 @@ var noisePatterns = []*regexp.Regexp{
 
 var issueLine = regexp.MustCompile(`ERROR|WARNING|CRITICAL|DANGER|ACTION|ALERT`)
 
+const maxReportLineBytes = 16 * 1024 * 1024
+
 type issue struct {
 	severity string
 	source   string
@@ -128,9 +130,10 @@ func scanIssues(dir string) ([]issue, error) {
 		source := filepath.Base(path)
 		f, err := os.Open(path)
 		if err != nil {
-			continue
+			return nil, fmt.Errorf("open %s: %w", path, err)
 		}
 		sc := bufio.NewScanner(f)
+		sc.Buffer(make([]byte, 64*1024), maxReportLineBytes)
 		for sc.Scan() {
 			line := sc.Text()
 			if !issueLine.MatchString(line) {
@@ -145,7 +148,13 @@ func scanIssues(dir string) ([]issue, error) {
 			}
 			result = append(result, issue{severity: sev, source: source, message: strings.TrimSpace(line)})
 		}
-		f.Close()
+		if err := sc.Err(); err != nil {
+			f.Close()
+			return nil, fmt.Errorf("scan %s: %w", path, err)
+		}
+		if err := f.Close(); err != nil {
+			return nil, fmt.Errorf("close %s: %w", path, err)
+		}
 	}
 	return result, nil
 }
@@ -371,7 +380,7 @@ func printList(w io.Writer, db *sql.DB, limit int, sr string) error {
 
 	type row struct {
 		id, nodes, elapsed, crit, dang, err_, warn, act, total int
-		ts, sr, customer, ver                                   string
+		ts, sr, customer, ver                                  string
 	}
 	var data []row
 	for rows.Next() {
@@ -477,7 +486,7 @@ func printTrend(w io.Writer, db *sql.DB, sr string) error {
 
 	type run struct {
 		id, elapsed, total, crit, dang, errC, warn, act int
-		ts                                               string
+		ts                                              string
 	}
 	var data []run
 	for rows.Next() {
@@ -585,11 +594,11 @@ func doRecord(db *sql.DB, absDir, sr, customer string, elapsed int) (string, err
 
 func cmdRecord(args []string) error {
 	fs := flag.NewFlagSet("record", flag.ExitOnError)
-	dbPath   := fs.String("db", defaultDBPath(), "Database path")
-	dir      := fs.String("dir", ".", "Directory containing health_report*.log files")
-	sr       := fs.String("sr", "", "SR number (auto-inferred from path if omitted)")
+	dbPath := fs.String("db", defaultDBPath(), "Database path")
+	dir := fs.String("dir", ".", "Directory containing health_report*.log files")
+	sr := fs.String("sr", "", "SR number (auto-inferred from path if omitted)")
 	customer := fs.String("customer", "", "Customer name")
-	elapsed  := fs.Int("elapsed", 0, "Elapsed seconds (from runchk.sh)")
+	elapsed := fs.Int("elapsed", 0, "Elapsed seconds (from runchk.sh)")
 	fs.Parse(args)
 
 	absDir, err := filepath.Abs(*dir)
@@ -614,8 +623,8 @@ func cmdRecord(args []string) error {
 func cmdList(args []string) error {
 	fs := flag.NewFlagSet("list", flag.ExitOnError)
 	dbPath := fs.String("db", defaultDBPath(), "Database path")
-	limit  := fs.Int("limit", 20, "Maximum number of runs to show")
-	sr     := fs.String("sr", "", "Filter by SR number")
+	limit := fs.Int("limit", 20, "Maximum number of runs to show")
+	sr := fs.String("sr", "", "Filter by SR number")
 	fs.Parse(args)
 
 	db, err := openDB(*dbPath)

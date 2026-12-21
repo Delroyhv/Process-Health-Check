@@ -139,13 +139,13 @@ if [[ "${_services_sh_dir}" == "${_chktools_dir}/${_default_services_sh_dir_pref
 fi
 
 # Find a directory with service sh files in ${_log_dir}
-_full_filename=$(find ${_log_dir} | grep -m 1 "coordination\.sh" | head -n 1)
+_full_filename=$(find "${_log_dir}" -type f -name '*coordination.sh' -print -quit)
 if [[ "${_full_filename}" == "" ]]; then
     gsc_log_error "ERROR: cannot find service's sh files in ${_log_dir} and its subdirectories."
     exit
 fi
 
-_collected_output_files_dir=$(dirname ${_full_filename})
+_collected_output_files_dir=$(dirname -- "${_full_filename}")
 
 gsc_log_info "Comparing service's sh files in ${_collected_output_files_dir} with the default files."
 
@@ -159,14 +159,16 @@ for _service in "${_services[@]}"; do
         continue
     fi
 
-    _files=$(ls -1 ${_collected_output_files_dir}/*_${_service}.sh 2>/dev/null || true)
+    _files=()
+    while IFS= read -r -d '' _file; do
+        _files+=("${_file}")
+    done < <(find "${_collected_output_files_dir}" -maxdepth 1 -type f -name "*_${_service}.sh" -print0)
 
-    if [[ "${_files}" == "" ]] ; then
+    if [[ ${#_files[@]} -eq 0 ]] ; then
         gsc_log_error "ERROR: missing ${_service}.sh file in ${_log_dir}"
     else
         _modified_nodes=()
-        while IFS= read -r _file; do
-            [[ -z "${_file}" ]] && continue
+        for _file in "${_files[@]}"; do
             _node=$(echo "${_file}" | awk -F"node_info_" ' { print $2 } ' | awk -F"_" '{ print $1 }')
 
             if ! diff -qB "${_file}" "${_services_sh_dir}/${_service}.sh" >/dev/null 2>&1; then
@@ -177,7 +179,7 @@ for _service in "${_services[@]}"; do
             elif [[ "${_verbose}" != "" ]]; then
                 gsc_loga "INFO: ${_service}.sh was NOT modified on node ${_node}"
             fi
-        done <<< "${_files}"
+        done
 
         if [[ ${#_modified_nodes[@]} -gt 0 ]]; then
             gsc_loga "WARNING: ${_service}.sh was modified on ${#_modified_nodes[@]} node(s) — refer to logs for details"

@@ -18,6 +18,9 @@ gsc_docker_prometheus.sh
 # Local regression tests added for development
 test_*.sh
 *_test.go
+!test_archive_validation.sh
+!test_expand_results.sh
+!hcpcs_db/main_test.go
 
 # Go build artifacts (partition_growth/build/ binaries are intentionally tracked)
 partition_growth/*.test

@@ -34,6 +34,10 @@ else
     }
 fi
 
+if declare -F gsc_cleanup >/dev/null 2>&1; then
+    trap gsc_cleanup EXIT
+fi
+
 ###############################################################################
 # Globals / defaults
 ###############################################################################
@@ -67,6 +71,7 @@ _jobs=1
 _xz_threads="${GSC_XZ_THREADS:-0}"
 _progress_mode="${GSC_PROGRESS:-auto}"  # auto | always | never
 _validate_archives="${GSC_VALIDATE_ARCHIVES:-1}"
+_result_file=""
 
 ###############################################################################
 # Usage
@@ -109,6 +114,8 @@ Other:
                             Control pv progress display (default: auto)
       --trust-archive       Skip tar member path validation before extraction
                             for maximum speed on trusted local bundles
+      --result-file FILE    Write each successfully resolved extraction
+                            directory to FILE (one absolute path per line)
   -h, --help                Show this help and exit
   -V, --version             Show script version and exit
 
@@ -183,6 +190,11 @@ _parse_args() {
                 ;;
             --trust-archive|--trust_archive)
                 _validate_archives=0
+                ;;
+            --result-file)
+                shift
+                [ "$#" -gt 0 ] || gsc_die "Missing argument for --result-file"
+                _result_file="$1"
                 ;;
             -P|--psnap)
                 shift
@@ -393,6 +405,9 @@ _extract_support_log() {
 
     if [ -d "${_extract_dir}" ] && [ -n "$(ls -A "${_extract_dir}" 2>/dev/null || true)" ]; then
         gsc_log_warn "Support Log extract dir already exists and is not empty, skipping: ${_extract_dir}"
+        if [[ -n "${_result_file}" ]]; then
+            (cd "${_extract_dir}" && pwd -P) >>"${_result_file}"
+        fi
         return
     fi
 
@@ -451,6 +466,9 @@ _extract_support_log() {
     mv -- "${_stage_dir}" "${_extract_dir}"
 
     gsc_log_info "Support Log extracted: ${_extract_dir}"
+    if [[ -n "${_result_file}" ]]; then
+        (cd "${_extract_dir}" && pwd -P) >>"${_result_file}"
+    fi
 
     # After extraction, try to set _cs_version from setup.json if not already set
     _setup_start="$(gsc_now_s)"
@@ -751,6 +769,11 @@ _process_all_psnaps() {
 ###############################################################################
 _main_expand() {
     _parse_args "$@"
+
+    if [[ -n "${_result_file}" ]]; then
+        mkdir -p "$(dirname -- "${_result_file}")"
+        : >"${_result_file}"
+    fi
 
     if [ "${_mode}" = "healthcheck_only" ]; then
         if [ -n "${_psnap_target}" ]; then

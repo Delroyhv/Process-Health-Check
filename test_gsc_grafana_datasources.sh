@@ -19,6 +19,25 @@ if echo "${_removed}" | grep -q "Prometheus \[${_uid}\]"; then
   exit 1
 fi
 
-echo "[OK] gsc_grafana datasource regression passed"
+mkdir -p "${_tmp_dir}/bin"
+cat >"${_tmp_dir}/bin/curl" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >>"${CURL_CALL_LOG}"
+case " $* " in
+  *" -X GET "*) printf '%s\n' '[{"name":"Loki","uid":"loki_uid","url":"http://loki"}]' ;;
+  *) printf '%s\n' '{}' ;;
+esac
+EOF
+chmod +x "${_tmp_dir}/bin/curl"
+: >"${_tmp_dir}/curl.calls"
+PATH="${_tmp_dir}/bin:${PATH}" CURL_CALL_LOG="${_tmp_dir}/curl.calls" \
+  "${PWD}/gsc_grafana.sh" --remove-datasource Loki >/dev/null
+grep -q -- '-X GET' "${_tmp_dir}/curl.calls"
+grep -q -- '-X DELETE' "${_tmp_dir}/curl.calls"
+if grep -q -- '-X POST' "${_tmp_dir}/curl.calls"; then
+  echo "Datasource removal unexpectedly issued a POST" >&2
+  exit 1
+fi
 
+echo "[OK] gsc_grafana datasource regression passed"
 

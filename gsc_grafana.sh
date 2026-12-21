@@ -11,6 +11,7 @@ IFS=$'\n\t'
 _script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck disable=SC1091
 . "${_script_dir}/gsc_core.sh"
+trap gsc_cleanup EXIT
 
 # -------------------------------
 # Configuration and defaults
@@ -137,6 +138,7 @@ grafana_api_list_datasources() {
 }
 
 grafana_api_add_datasource() {
+    gsc_require jq
     local _spec
     for _spec in "${_datasource_specs[@]}"; do
         local _name="${_spec%%=*}"
@@ -144,10 +146,8 @@ grafana_api_add_datasource() {
         local _uid
         _uid=$(make_datasource_uid "${_name}" "${_url}")
         local _payload
-        _payload=$(cat <<EOF
-{"name":"${_name}","uid":"${_uid}","type":"prometheus","access":"proxy","url":"${_url}","isDefault":false,"editable":true}
-EOF
-)
+        _payload=$(jq -n --arg name "${_name}" --arg uid "${_uid}" --arg url "${_url}" \
+            '{name:$name, uid:$uid, type:"prometheus", access:"proxy", url:$url, isDefault:false, editable:true}')
         if grafana_api_curl POST "/api/datasources" -d "${_payload}" >/dev/null; then
             gsc_log_ok "Added datasource via Grafana API: ${_name} [${_uid}]"
         else
@@ -313,25 +313,35 @@ validate_dashboards() {
 # -------------------------------
 validate_archive_members() {
     local _archive="$1"
-    local _member
+    local _member _listing
+    _listing=$(mktemp)
+    gsc_add_tmp_file "${_listing}"
 
     case "$_archive" in
         *.zip)
             gsc_require unzip
+            if ! unzip -Z -1 "$_archive" >"${_listing}"; then
+                gsc_log_error "Could not read dashboard archive member list: ${_archive}"
+                return 1
+            fi
             while IFS= read -r _member; do
                 gsc_archive_member_is_safe "${_member}" || {
                     gsc_log_error "Unsafe path in dashboard archive ${_archive}: ${_member}"
                     exit 1
                 }
-            done < <(unzip -Z -1 "$_archive")
+            done <"${_listing}"
             ;;
         *.tar.gz|*.tar.xz)
+            if ! tar -tf "$_archive" >"${_listing}"; then
+                gsc_log_error "Could not read dashboard archive member list: ${_archive}"
+                return 1
+            fi
             while IFS= read -r _member; do
                 gsc_archive_member_is_safe "${_member}" || {
                     gsc_log_error "Unsafe path in dashboard archive ${_archive}: ${_member}"
                     exit 1
                 }
-            done < <(tar -tf "$_archive")
+            done <"${_listing}"
             ;;
         *)
             gsc_log_error "Unsupported archive format: $_archive"
@@ -629,14 +639,16 @@ EOF
         local _url="${_spec#*=}"
         local _uid
         _uid=$(make_datasource_uid "${_name}" "${_url}")
-        local _is_default="false"
+        local _is_default="false" _name_yaml _url_yaml
         [[ "${_is_first}" -eq 1 ]] && _is_default="true"
+        _name_yaml=$(jq -Rn --arg value "${_name}" '$value')
+        _url_yaml=$(jq -Rn --arg value "${_url}" '$value')
         cat >> "$_provisioning_dir/datasources/datasource.yaml" <<EOF
-  - name: ${_name}
+  - name: ${_name_yaml}
     uid: ${_uid}
     type: prometheus
     access: proxy
-    url: "${_url}"
+    url: ${_url_yaml}
     isDefault: ${_is_default}
     editable: true
 EOF
@@ -703,16 +715,12 @@ launch_grafana() {
 # -------------------------------
 parse_args "$@"
 
-add_default_datasource
-
-if [[ ${#_remove_datasource_names[@]} -gt 0 ]]; then
-    prune_datasources
-fi
-
 if [[ "${_query_mode}" -eq 2 ]]; then
     if [[ -z "${_container_engine}" && ${#_dashboards[@]} -eq 0 && -z "${_url}" && -z "${_git_repo}" ]]; then
         grafana_api_list_datasources
     else
+        [[ ${#_datasource_specs[@]} -eq 0 ]] && add_default_datasource
+        [[ ${#_remove_datasource_names[@]} -eq 0 ]] || prune_datasources
         list_datasources
     fi
     exit 0
@@ -721,6 +729,7 @@ fi
 if [[ "${_grafana_crud_mode}" -eq 1 && "${_container_engine}" == "" && "${#_dashboards[@]}" -eq 0 && -z "${_url}" && -z "${_git_repo}" ]]; then
     if [[ ${#_remove_datasource_names[@]} -gt 0 ]]; then
         grafana_api_remove_datasource
+        prune_datasources
     fi
     if [[ ${#_datasource_specs[@]} -gt 0 ]]; then
         grafana_api_add_datasource
@@ -743,6 +752,8 @@ if [[ "$_cleanup_mode" -eq 1 ]]; then
 fi
 
 [[ "$_query_mode" -eq 1 ]] && query_prometheus_sources
+[[ ${#_datasource_specs[@]} -eq 0 ]] && add_default_datasource
+[[ ${#_remove_datasource_names[@]} -eq 0 ]] || prune_datasources
 download_url
 clone_git_repo
 

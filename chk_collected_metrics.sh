@@ -434,7 +434,7 @@ log_format_json() {
 ###
 # List of Alerts definitions for TESTING - internal-only
 #
-_alerts_def_test='
+_alerts_def_test=$(cat <<'EOF'
 [
  {
   "AlertID":"A0010010",
@@ -474,7 +474,9 @@ _alerts_def_test='
   "Step":"68400",
   "Frequency":"Daily"
  }
-]'
+]
+EOF
+)
 
 ####################### INITIALIZATION ###############
 #
